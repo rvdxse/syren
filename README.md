@@ -142,6 +142,7 @@ syren/
 │   │   └── player.py    # GuildPlayer: queue, autoplay, pipe, FFmpeg, retry
 │   └── ui/
 │       └── controls.py  # Player embed & interactive control buttons
+├── charts/syren/        # Helm chart for Kubernetes
 ├── pyproject.toml       # Metadata, dependencies, uv build config
 ├── Makefile             # Dev targets: sync, run, check, build, up/down/logs
 ├── Dockerfile           # Multi-stage Alpine build (non-root UID 10001)
