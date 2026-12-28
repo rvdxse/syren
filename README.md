@@ -84,6 +84,7 @@ docker run -d --env-file .env --read-only --tmpfs /tmp ghcr.io/rvdxse/syren:late
 ### Local Development
 
 ```bash
+git clone https://github.com/rvdxse/syren
 cd syren
 make sync
 
