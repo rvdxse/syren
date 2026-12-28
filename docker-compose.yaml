@@ -1,0 +1,22 @@
+services:
+  syren:
+    image: ghcr.io/rvdxse/syren:latest
+    build: .
+    container_name: syren_bot
+    restart: unless-stopped
+    env_file: .env
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+        reservations:
+          cpus: "0.1"
+          memory: 150M

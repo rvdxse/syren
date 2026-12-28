@@ -1,0 +1,243 @@
+name: CI Pipeline
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "uv.lock"
+      - "Dockerfile"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - ".gitignore"
+      - "LICENSE"
+      - "Makefile"
+      - "pyproject.toml"
+      - "CHANGELOG.md"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+ changes:
+    runs-on: ubuntu-24.04-arm
+    outputs:
+      python_deps: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.python_deps_any_changed }}
+      docker: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.docker_any_changed }}
+      python_code: ${{ github.event_name == 'workflow_dispatch' && 'true' || steps.filter.outputs.python_code_any_changed }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: tj-actions/changed-files@v47
+        id: filter
+        with:
+          files_yaml: |
+            python_deps:
+              - 'uv.lock'
+            docker:
+              - 'Dockerfile'
+            python_code:
+              - 'src/**'
+              - '**.py'
+ quality:
+    runs-on: ubuntu-24.04-arm
+    if: needs.changes.outputs.python_code == 'true'
+    needs: [changes]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install uv
+        uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+          python-version: "3.12"
+      - name: Create venv
+        run: |
+            uv venv
+            echo "$GITHUB_WORKSPACE/.venv/bin" >> $GITHUB_PATH
+      - name: Install dependencies
+        run:  uv sync --group dev --frozen
+      - name: Lint
+        run: make lint
+
+ security:
+    needs: [changes]
+    if: |
+      needs.changes.outputs.python_deps == 'true' ||
+      needs.changes.outputs.python_code == 'true'
+    runs-on: ubuntu-24.04-arm
+    steps:
+        - uses: actions/checkout@v7
+        - name: Install uv
+          uses: astral-sh/setup-uv@v7
+          with:
+                enable-cache: true
+                python-version: "3.12"
+        - name: Create venv
+          run: |
+                uv venv
+                echo "$GITHUB_WORKSPACE/.venv/bin" >> $GITHUB_PATH
+        - name: Install tools
+          run:  uv sync --only-group security
+        - name: pip-audit
+          if: needs.changes.outputs.python_deps == 'true'
+          run: |
+              uv export --locked --no-dev --no-hashes -o requirements.txt
+              pip-audit -r requirements.txt --strict --format json -o pip-audit-report.json || true
+        - name: Bandit
+          if: needs.changes.outputs.python_code == 'true'
+          run: bandit -r . -ll --exclude ./.venv,./venv,./tests,./.github,./.git -f json -o bandit-report.json || true
+        - name: Trivy FS
+          if: needs.changes.outputs.python_code == 'true' || needs.changes.outputs.python_deps == 'true'
+          uses: aquasecurity/trivy-action@v0.36.0
+          with:
+            scan-type: "fs"
+            scanners: "vuln"
+            severity: "CRITICAL,HIGH"
+            exit-code: "1"
+            format: "table"
+        - name: Upload security reports
+          if: always()
+          uses: actions/upload-artifact@v7
+          with:
+            name: security-reports-${{ github.sha }}
+            path: |
+              bandit-report.json
+              pip-audit-report.json
+            retention-days: 30
+            if-no-files-found: ignore
+
+ gitleaks:
+    runs-on: ubuntu-24.04-arm
+    if: github.actor != 'dependabot[bot]'
+    permissions:
+        contents: read
+        pull-requests: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Scan for secrets
+        uses: gitleaks/gitleaks-action@v3
+        env:
+            GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+            GITLEAKS_ENABLE_UPLOAD_ARTIFACT: false
+ docker:
+    needs: [changes, quality, security, gitleaks]
+    if: |
+      always() &&
+      !contains(needs.*.result, 'failure') &&
+      !contains(needs.*.result, 'cancelled') &&
+      (needs.changes.outputs.python_code == 'true' ||
+      needs.changes.outputs.python_deps == 'true' ||
+      needs.changes.outputs.docker == 'true')
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Cache Trivy DB
+        uses: actions/cache@v6
+        with:
+          path: .cache/trivy
+          key: ${{ runner.os }}-${{ matrix.arch }}-trivy-db
+          restore-keys: ${{ runner.os }}-${{ matrix.arch }}-trivy-
+      - name: Build and load for scan
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          load: true
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:temp
+          cache-from: type=gha,scope=${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.arch }}
+      - name: Smoke test container (CI Mode)
+        run: docker run --rm -e DISCORD_TOKEN="dummy_token" -e CI_RUN=1 $REGISTRY/$IMAGE_NAME:temp
+      - name: Trivy image scan
+        if: needs.changes.outputs.python_deps == 'true' || needs.changes.outputs.docker == 'true'
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scanners: "vuln"
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:temp
+          severity: "CRITICAL,HIGH"
+          exit-code: "1"
+          cache-dir: .cache/trivy
+          format: "sarif"
+          limit-severities-for-sarif: true
+          output: "trivy-image.sarif"
+      - name: Upload docker artifacts
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: docker-reports-${{ matrix.arch }}-${{ github.sha }}
+          path: trivy-image.sarif
+          retention-days: 30
+          if-no-files-found: ignore
+      - name: Push arch image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          docker tag $REGISTRY/$IMAGE_NAME:temp $REGISTRY/$IMAGE_NAME:$GITHUB_SHA-${{ matrix.arch }}
+          docker push $REGISTRY/$IMAGE_NAME:$GITHUB_SHA-${{ matrix.arch }}
+
+ merge:
+    needs: [docker]
+    if: ${{ !cancelled() && needs.docker.result == 'success' && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/login-action@v4
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.repository_owner }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Create multi-arch manifest
+        run: |
+          IMAGE=$REGISTRY/$IMAGE_NAME
+          VERSION=v$(python3 -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          docker buildx imagetools create \
+            -t $IMAGE:latest -t $IMAGE:$GITHUB_SHA -t $IMAGE:$VERSION \
+            $IMAGE:$GITHUB_SHA-amd64 $IMAGE:$GITHUB_SHA-arm64
+
+ cleanup:
+        runs-on: ubuntu-24.04-arm
+        needs: [merge]
+        if: |
+          always() &&
+          needs.merge.result == 'success' &&
+          github.event_name != 'pull_request' &&
+          github.ref == 'refs/heads/main'
+        permissions:
+            packages: write
+            contents: read
+        steps:
+        - uses: dataaxiom/ghcr-cleanup-action@v1
+          with:
+            keep-n-tagged: 5
+            delete-untagged: true
+            dry-run: true
+            token: ${{ secrets.GITHUB_TOKEN }}
