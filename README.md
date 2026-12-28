@@ -31,7 +31,7 @@
 
 ## Overview
 
-Syren streams audio from YouTube (and other `yt-dlp`-supported platforms) directly into Discord voice channels. It pipes raw audio through `FFmpeg` with async resampling to prevent drift, prefetches related tracks from YouTube Radio mixes for uninterrupted autoplay, and ships as a hardened, read-only Docker container running under UID `10001`.
+Syren streams audio from YouTube (and other `yt-dlp`-supported platforms) directly into Discord voice channels. It pipes raw audio through `FFmpeg` with async resampling to prevent drift, prefetches related tracks from YouTube Radio mixes for uninterrupted autoplay, and ships as a hardened Docker container.
 
 ## Features
 
@@ -80,6 +80,24 @@ make up
 ```bash
 docker run -d --env-file .env --read-only --tmpfs /tmp ghcr.io/rvdxse/syren:latest
 ```
+
+### Kubernetes (Helm)
+
+Create a Secret containing your Discord token first:
+
+```bash
+kubectl create secret generic syren-secret \
+  --from-literal=DISCORD_TOKEN=your_token_here
+```
+
+Then install the chart:
+
+```bash
+helm install syren ./charts/syren
+```
+
+To override defaults (volume, status, image tag, or resource limits), edit `charts/syren/values.yaml` or pass `--set` flags / `-f my-values.yaml`.
+
 
 ### Local Development
 
@@ -145,7 +163,7 @@ syren/
 ├── charts/syren/        # Helm chart for Kubernetes
 ├── pyproject.toml       # Metadata, dependencies, uv build config
 ├── Makefile             # Dev targets: sync, run, check, build, up/down/logs
-├── Dockerfile           # Multi-stage Alpine build (non-root UID 10001)
+├── Dockerfile           # Multi-stage Alpine build
 ├── docker-compose.yaml  # Read-only fs, tmpfs /tmp, env_file
 └── .env                 # Local config (gitignored)
 ```
