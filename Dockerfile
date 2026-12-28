@@ -26,7 +26,7 @@ FROM python:3.12-alpine AS runtime
 
 ARG YTDLP_VERSION=
 LABEL yt-dlp.version=${YTDLP_VERSION}
-RUN apk add --no-cache nodejs tzdata ffmpeg && apk upgrade --no-cache && \
+RUN apk add --no-cache deno tzdata ffmpeg && apk upgrade --no-cache && \
     pip uninstall pip -y
 
 ENV TZ=Europe/Kyiv \
